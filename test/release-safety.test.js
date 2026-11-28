@@ -41,3 +41,30 @@ test('open protected exposure, stop, account balance and cost gates reject furth
  r=engineQuote({settings,state:s,intent,wallet,filters,ticker,costs:{slip:.001,costMultiple:2}});
  assert.equal(r.code,'stopped');
 });
+
+test('a $100 account can place a $5+ Demo exploratory order without risking $5',()=>{
+ const settings=multiStrategyMigration({...defaults,capital:100});
+ const result=engineQuote({settings,state:state(settings),intent,wallet,filters,ticker,
+   costs:{slip:.001,costMultiple:2}});
+ assert.equal(result.accepted,true,JSON.stringify(result));
+ assert.equal(result.probeMinimumAdjusted,true);
+ assert.ok(result.notional>=5.25 && result.notional<=10);
+ assert.ok(result.expectedWorstUsd>0 && result.expectedWorstUsd<=.25+1e-9);
+ assert.ok(result.expectedWorstUsd<=.5+1e-9);
+ assert.ok(Number(result.stopPrice)*Number(result.amount)>=5);
+});
+test('a cautious or negative-sentiment probe still rejects unsafe Demo minimums',()=>{
+ const settings=multiStrategyMigration({...defaults,capital:100});
+ const result=engineQuote({settings,state:state(settings),intent:{...intent,riskMult:.125},
+   wallet,filters,ticker,costs:{slip:.001,costMultiple:2}});
+ assert.equal(result.accepted,false);
+ assert.equal(result.code,'minimum');
+});
+test('Demo minimum adjustment never overrides the maximum position or wallet balance',()=>{
+ const settings=multiStrategyMigration({...defaults,capital:100});
+ const tooSmall={...filters,minimum:12};
+ const r=engineQuote({settings,state:state(settings),intent,wallet,filters:tooSmall,ticker,
+   costs:{slip:.001,costMultiple:2}});
+ assert.equal(r.accepted,false);
+ assert.equal(r.code,'minimum');
+});

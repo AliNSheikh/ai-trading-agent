@@ -32,7 +32,7 @@ function fixture(t, { engine = false } = {}) {
     ADMIN_PASSWORD_HASH: 'c'.repeat(32) + ':' + scryptSync('fixture-password', 'c'.repeat(32), 32).toString('hex'),
     GITHUB_DATA_TOKEN: 'fixture-github-key', BINANCE_DEMO_API_KEY: 'fixture-demo-key',
     BINANCE_DEMO_API_SECRET: 'fixture-demo-secret', OPENAI_API_KEY: 'fixture-openai-key', OPENAI_MODEL: 'gpt-4o-mini',
-    VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_SHA: sha, CRON_SECRET: 'fixture-cron-key-long', DEMO_EXECUTION_ENABLED: 'true',
+    ENGINE_V2: engine ? 'on' : 'off', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_SHA: sha, CRON_SECRET: 'fixture-cron-key-long', DEMO_EXECUTION_ENABLED: 'true',
     DEMO_AUTONOMOUS_ENABLED: 'false', DEMO_MANAGER_TRIALS_ENABLED: 'false', DEMO_BRACKET_ENABLED: 'false',
     ENGINE_V2: engine ? 'on' : 'off'
   };
@@ -387,8 +387,8 @@ test('scheduled wide preview runs signed QA and structured OpenAI completions on
   assert.equal(result.body.qa, 'passed');
   const state = await getState();
   assert.equal(state.settings.pairs.length, 3);
-  assert.equal(state.settings.maxTrades, 40, 'release migration lifts the single-trade order cap');
-  assert.equal(state.settings.engine.maxConcurrent, 4);
+  assert.equal(state.settings.maxTrades, 12, 'migration limits daily orders without excessive turnover');
+  assert.equal(state.settings.engine.maxConcurrent, 2);
   assert.equal(state.settings.aiDailyCalls, 12);
   assert.equal(state.connectivityBenchmark.status, 'passed');
   assert.equal(state.connectivityBenchmark.cases.length, 3);

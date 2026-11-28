@@ -40,7 +40,7 @@ test('full chain: analysis finds signals, execution opens several protected trad
   for (const i of out.intents) i.entry = 100;                // fake exchange quotes a single price
   const record = { decisions: [], trades: [] };
   const run = await runExecution({ id: 'L1', record, state: await getState(), engineOut: out, learning: L, sentiment: 'neutral', now });
-  assert.ok(run.dispatched >= 1 && run.dispatched <= 2, 'per-cycle cap is 2, got ' + run.dispatched);
+  assert.equal(run.dispatched, 1, 'conservative release allows one new entry per cycle');
   const s = await getState();
   assert.equal(Object.keys(s.book).length, run.dispatched);
   assert.equal(s.pending, null);

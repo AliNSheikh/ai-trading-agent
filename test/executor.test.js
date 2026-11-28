@@ -16,14 +16,14 @@ const open = async (symbol, over) => {
 
 test('two trades run concurrently: the dispatch slot frees as soon as the entry fills', async t => {
   const x = install(t);
-  const a = await open('BTCUSDT'), b = await open('ETHUSDT');
+  const a = await open('BTCUSDT'), b = await open('ETHUSDT', {family:'breakout',strategy:'donchian-breakout'});
   const s = await getState();
   assert.equal(s.pending, null);
   assert.deepEqual(Object.keys(s.book).sort(), [a.listId, b.listId].sort());
   const day = Object.values(s.days)[0];
   assert.equal(day.entries, 2); assert.equal(day.orders, 2);
   const trade = s.book[a.listId];
-  assert.ok(trade.plan.stopPrice < trade.entryPrice && trade.plan.targetPrice > trade.entryPrice && trade.cost > 15 && trade.cost <= 250);
+  assert.ok(trade.plan.stopPrice < trade.entryPrice && trade.plan.targetPrice > trade.entryPrice && trade.cost >= 5 && trade.cost <= 10);
   assert.ok(x.calls.filter(c => c === 'POST /api/v3/orderList/opoco').length === 2);
   assert.ok(!x.calls.some(c => c === 'POST /api/v3/order'), 'entries must use native protected order lists only');
 });
@@ -32,10 +32,12 @@ test('limits: one trade per pair, concurrency cap, stopped state and exploration
   await open('BTCUSDT');
   const dup = await dispatchEntry({ leaseId: 'L1', intent: intent('BTCUSDT', { signalAt: 5 }), fingerprint: fingerprint(), costs });
   assert.equal(dup.code, 'duplicate-symbol');
-  const fam = await dispatchEntry({ leaseId: 'L1', intent: intent('ETHUSDT'), fingerprint: fingerprint(), costs });
+  const sameFamily = await dispatchEntry({ leaseId: 'L1', intent: intent('ETHUSDT'), fingerprint: fingerprint(), costs });
+  assert.equal(sameFamily.code, 'family-cap');
+  const fam = await dispatchEntry({ leaseId: 'L1', intent: intent('ETHUSDT', {family:'breakout',strategy:'donchian-breakout'}), fingerprint: fingerprint(), costs });
   assert.equal(fam.accepted, true); await settlePending('L1');
   const cap = await dispatchEntry({ leaseId: 'L1', intent: intent('SOLUSDT'), fingerprint: fingerprint(), costs });
-  assert.equal(cap.code, 'family-cap', 'two open trades from one family is the default maximum');
+  assert.equal(cap.code, 'max-open', 'two protected concurrent positions are the default maximum');
   await (await import('../lib/store.js')).changeState(s => { s.stopped = true; });
   const stopped = await dispatchEntry({ leaseId: 'L1', intent: intent('DOGEUSDT', { family: 'breakout' }), fingerprint: fingerprint(), costs });
   assert.equal(stopped.code, 'stopped');
@@ -94,7 +96,7 @@ test('daily entry and order caps are enforced including reserved exits', async t
   const st = await getState();
   const { changeState } = await import('../lib/store.js');
   await changeState(s => { s.settings.maxTrades = 4; s.settings.engine.maxPerFamily = 5; s.settings.engine.maxConcurrent = 5; s.settings.maxOpenPositions = 5; });
-  await open('BTCUSDT'); await open('ETHUSDT');
+  await open('BTCUSDT'); await open('ETHUSDT', {family:'breakout',strategy:'donchian-breakout'});
   const third = await dispatchEntry({ leaseId: 'L1', intent: intent('SOLUSDT'), fingerprint: fingerprint(), costs });
   assert.equal(third.code, 'daily-cap');
   void st; void applyEnginePending;

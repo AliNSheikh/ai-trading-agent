@@ -69,7 +69,7 @@ test('error feedback records recurring agent failures and loses no P&L attributi
   assert.match(next.losses[0].lesson, /fee drag/);
 });
 
-test('dated Demo QA continues to the end of November 30 GST and retries degraded checks after four hours', () => {
+test('Demo QA runs every day without a hard-coded end date and retries degraded checks after four hours', () => {
   const first = Date.parse('2026-11-30T03:00:00+04:00');
   const failed = { day: '2026-11-30', deployment: process.env.VERCEL_GIT_COMMIT_SHA,
     completedAt: new Date(first).toISOString(), status: 'degraded' };
@@ -77,7 +77,10 @@ test('dated Demo QA continues to the end of November 30 GST and retries degraded
   assert.equal(qaDue(failed, first + 3600000), false);
   assert.equal(qaDue(failed, first + 4 * 3600000), true);
   assert.equal(qaDue(null, Date.parse('2026-11-30T23:59:59+04:00')), true);
-  assert.equal(qaDue(null, Date.parse('2026-12-01T00:00:00+04:00')), false);
+  assert.equal(qaDue(null, Date.parse('2026-12-01T00:00:00+04:00')), true, 'QA must not silently stop after a fixed date');
+  const passed = { ...failed, status: 'passed' };
+  assert.equal(qaDue(passed, first + 3600000), false, 'one passed QA per day and deployment');
+  assert.equal(qaDue(passed, Date.parse('2027-03-01T03:00:00+04:00')), true);
 });
 
 test('dashboard browser code parses and six desk figures stay out of the public sign-in page', () => {

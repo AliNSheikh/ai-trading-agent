@@ -90,6 +90,17 @@ test('a fill-or-kill entry that expires leaves no position and frees the slot', 
   const state = await getState();
   assert.equal(state.pending, null); assert.deepEqual(state.book, {});
   assert.equal(Object.values(state.days)[0].unfilled, 1);
+  assert.equal(Object.values(state.days)[0].entries, 0, 'an unfilled entry does not consume the daily entry cap');
+});
+test('a definitive Binance rejection frees the slot and the entry allowance without retransmitting', async t => {
+  const x = install(t); x.rejectOpoco = true;
+  const r = await dispatchEntry({ leaseId: 'L1', intent: intent('BTCUSDT'), fingerprint: fingerprint(), costs });
+  assert.equal(r.accepted, false); assert.equal(r.code, 'demo-rejected');
+  const state = await getState();
+  assert.equal(state.pending, null); assert.deepEqual(state.book, {});
+  const day = Object.values(state.days)[0];
+  assert.equal(day.entries, 0); assert.equal(day.rejected, 1); assert.equal(day.orders, 1);
+  assert.equal(x.calls.filter(c => c === 'POST /api/v3/orderList/opoco').length, 1);
 });
 test('daily entry and order caps are enforced including reserved exits', async t => {
   install(t, {});

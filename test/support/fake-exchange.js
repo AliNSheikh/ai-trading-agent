@@ -22,7 +22,7 @@ export function install(t, { seed = {}, price = 100 } = {}) {
   files.set('v1/production/state.json', { schema: 1, settings, strategy: { id: 's' }, stopped: false, verification: { fingerprint: fingerprint(), checkedAt: now, expires: now + 86400000 },
     lease: { id: 'L1', until: now + 240000 }, pending: null, positions: {}, days: {}, months: {}, realized: 0, ai: {}, operations: {}, latest: {}, lastScheduled: {}, book: {}, ...seed });
 
-  const x = { price, calls: [], lists: {}, orders: {}, nextId: 100, listSeq: 1, failSellPost: false, expireEntry: false, balances: { USDT: 1000 } };
+  const x = { price, calls: [], lists: {}, orders: {}, nextId: 100, listSeq: 1, failSellPost: false, expireEntry: false, rejectOpoco: false, balances: { USDT: 1000 } };
   x.state = () => files.get('v1/production/state.json');
   const orderOf = (id) => x.orders[id];
   const byClient = cid => Object.values(x.orders).find(o => o.clientOrderId === cid);
@@ -60,6 +60,7 @@ export function install(t, { seed = {}, price = 100 } = {}) {
     if (p === '/api/v3/ticker/bookTicker') return json({ symbol, bidPrice: (x.price - 0.05).toFixed(2), askPrice: x.price.toFixed(2) });
     if (p === '/api/v3/order/test') return json({});
     if (p === '/api/v3/orderList/opoco' && m === 'POST') {
+      if (x.rejectOpoco) return new Response(JSON.stringify({ code: -2010, msg: 'Account has insufficient balance for requested action.' }), { status: 400 });
       const lid = q.get('listClientOrderId'), qty = q.get('workingQuantity'), wp = q.get('workingPrice');
       const ids = [x.nextId++, x.nextId++, x.nextId++];
       const filled = !x.expireEntry;

@@ -9,7 +9,7 @@ import cron from '../api/cron.js';
 import demoHistory from '../api/demo-history.js';
 import market from '../api/market.js';
 import demoStatus from '../api/demo-status.js';
-import { aiOpinion } from '../lib/ai.js';
+import { aiOpinion, classifyOpenAIFailure, cooldownFor, retryAfterMs } from '../lib/ai.js';
 import { applyFill, evaluateOrder, resolvePending } from '../lib/orders.js';
 import { authorizedSettings, defaults, hourSlot, periods } from '../lib/settings.js';
 import { openAIQuality } from '../lib/openai-check.js';
@@ -49,6 +49,8 @@ function fixture(t, { engine = false } = {}) {
   let appendConflict = null;
   let newsError = false;
   let invalidAI = false;
+  let aiFailure = null;
+  let aiCalls = 0;
   let gate = Promise.resolve();
   let apiDelay = null;
   let orderWrites = 0;
@@ -149,6 +151,8 @@ function fixture(t, { engine = false } = {}) {
       { verdict: Object.hasOwn(input, 'planned_risk') ? 'BLOCK' : Object.hasOwn(input, 'fast') ? 'WATCH' : 'UNAVAILABLE' } :
       task.startsWith('Assess') ? { sentiment: 'neutral', explanation: 'Fixture sentiment' } :
         { explanation: 'Fixture explanation', weakness: 'Fixture weakness' };
+    aiCalls++;
+    if (aiFailure) return new Response(JSON.stringify(aiFailure.body ?? {}), { status: aiFailure.status, headers: aiFailure.headers ?? {} });
     if (invalidAI) return new Response(null, { status: 503 });
     return json({ usage: { prompt_tokens: 121, completion_tokens: 35 },
       choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }] });
@@ -156,7 +160,7 @@ function fixture(t, { engine = false } = {}) {
 
   return { files, http, failWrites: value => { failWrites = value; }, newsError: value => { newsError = value; },
     conflictOnAppend: path => { appendConflict = path; },
-    invalidAI: value => { invalidAI = value; }, setGate: value => { gate = value; },
+    invalidAI: value => { invalidAI = value; }, aiFailure: value => { aiFailure = value; }, aiCalls: () => aiCalls, setGate: value => { gate = value; },
     apiDelay: value => { apiDelay = value; }, orderWrites: () => orderWrites,
     allowAmbiguousOrder: () => { acceptThenTimeout = true; }, allowLifecycle: () => { lifecycle = true; } };
 }
@@ -308,7 +312,9 @@ test('missing news and provider ambiguity retain spending reservations and preve
   const { month } = periods();
   assert.equal(state.ai[month].unconfirmed, 1);
   assert.ok(state.ai[month].usd > 0);
+  assert.equal(state.aiHealth.lastErrorKind, 'outage');
   await changeState(current => {
+    current.aiHealth.cooldownUntil = 0;
     current.settings.aiMonthlyUsd = 0;
     current.lease = { id: 'test-budget', until: Date.now() + 30000 };
   });
@@ -411,6 +417,59 @@ test('OpenAI has a hard hourly cap with real accounting and preserves the monthl
   assert.equal(state.ai[periods().month].hours[hourSlot()], 10);
   assert.equal(state.ai[periods().month].days[periods().day], 10);
   assert.ok(state.ai[periods().month].usd < state.settings.aiMonthlyUsd);
+});
+
+test('OpenAI distinguishes quota exhaustion from rate limits, honours Retry-After and never storms', async t => {
+  const f = fixture(t);
+  const lease = 'ai-failures';
+  await changeState(state => { state.settings = authorizedSettings(state.settings); state.lease = { id: lease, until: Date.now() + 60000 }; });
+  f.aiFailure({ status: 429, body: { error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' } }, headers: { 'retry-after': '600' } });
+  await assert.rejects(aiOpinion('Assess', {}, lease), /OpenAI rate limit \(HTTP 429\)/);
+  let state = await getState();
+  const month = state.ai[periods().month];
+  assert.equal(month.unconfirmed, 0, 'a rejected request releases its reservation');
+  assert.equal(month.usd, 0);
+  assert.equal(state.aiHealth.lastErrorKind, 'rate-limit');
+  const pause = state.aiHealth.cooldownUntil - Date.now();
+  assert.ok(pause > 9 * 60000 && pause <= 10 * 60000, 'Retry-After of 10 minutes is respected');
+  const calls = f.aiCalls();
+  await assert.rejects(aiOpinion('Assess', {}, lease), /cooldown active after rate-limit/);
+  assert.equal(f.aiCalls(), calls, 'no request is sent during the cooldown');
+
+  await changeState(state => { state.aiHealth.cooldownUntil = 0; });
+  f.aiFailure({ status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota' } } });
+  await assert.rejects(aiOpinion('Assess', {}, lease), /quota or billing limit/);
+  state = await getState();
+  assert.equal(state.aiHealth.lastErrorKind, 'quota');
+  assert.ok(state.aiHealth.cooldownUntil - Date.now() > 5 * 3600000, 'billing exhaustion is not retried every cycle');
+
+  await changeState(state => { state.aiHealth.cooldownUntil = 0; });
+  f.aiFailure(null);
+  await aiOpinion('Assess', {}, lease);
+  state = await getState();
+  assert.equal(state.aiHealth.consecutiveFailures, 0);
+  assert.ok(state.aiHealth.lastSuccessAt);
+});
+
+test('OpenAI failure classification and backoff are bounded', () => {
+  const kind = (status, body, headers) => classifyOpenAIFailure(status, body, headers).kind;
+  assert.equal(kind(429, { error: { code: 'rate_limit_exceeded' } }), 'rate-limit');
+  assert.equal(kind(429, { error: { code: 'credit_balance_exhausted' } }), 'quota');
+  assert.equal(kind(429, { error: { code: 'project_spend_limit_exceeded' } }), 'quota');
+  assert.equal(kind(429, { error: { type: 'insufficient_quota' } }), 'quota');
+  assert.equal(kind(401, {}), 'auth');
+  assert.equal(kind(404, { error: { code: 'model_not_found' } }), 'model');
+  assert.equal(kind(503, {}), 'outage');
+  assert.equal(kind(400, {}), 'bad-request');
+  assert.equal(retryAfterMs({ 'retry-after-ms': '1500' }), 1500);
+  assert.equal(retryAfterMs({ 'retry-after': '30' }), 30000);
+  assert.equal(retryAfterMs({}), null);
+  const rate = { kind: 'rate-limit', retryAfterMs: null };
+  assert.equal(cooldownFor(rate, 1), 2 * 60000);
+  assert.equal(cooldownFor(rate, 2), 4 * 60000);
+  assert.equal(cooldownFor(rate, 20), 60 * 60000, 'backoff is capped');
+  assert.equal(cooldownFor({ kind: 'outage' }, 1), 60000);
+  assert.equal(cooldownFor({ kind: 'bad-request' }, 3), 0);
 });
 
 test('autonomous execution does not override the emergency stop or allow an unqualified rule', async t => {

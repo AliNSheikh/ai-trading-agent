@@ -433,9 +433,21 @@ test('autonomous execution does not override the emergency stop or allow an unqu
 test('preview validates the exact manager trial without sending a market order', async t => {
   const f = fixture(t);
   process.env.DEMO_MANAGER_TRIALS_ENABLED = 'true';
-  await changeState(state => { state.settings.pairs = ['DOGEUSDT']; });
+  // The administrator, not a deployment, must choose a per-trade risk large enough for a trial.
+  await changeState(state => { state.settings.pairs = ['DOGEUSDT']; state.settings.riskPerTrade = { mode: 'percent', value: 1.5 }; state.settingsRevision = 'multi-strategy-v4'; });
   const result = await request(cron, { headers: { authorization: 'Bearer fixture-cron-key-long' }, query: { research: '1' } });
   assert.equal(result.body.trialPreflight, true);
+  assert.equal(f.orderWrites(), 0);
+});
+
+test('deployments never raise saved per-trade risk for manager trials', async t => {
+  const f = fixture(t);
+  process.env.DEMO_MANAGER_TRIALS_ENABLED = 'true';
+  await changeState(state => { state.settings.pairs = ['DOGEUSDT']; });
+  const before = (await getState()).settings.riskPerTrade;
+  const result = await request(cron, { headers: { authorization: 'Bearer fixture-cron-key-long' }, query: { research: '1' } });
+  assert.notEqual(result.body.trialPreflight, true);
+  assert.deepEqual((await getState()).settings.riskPerTrade, before);
   assert.equal(f.orderWrites(), 0);
 });
 
@@ -445,7 +457,7 @@ test('manager buys a bounded Demo trial, exits on time, journals the loss, and c
   process.env.DEMO_AUTONOMOUS_ENABLED = 'true';
   process.env.DEMO_MANAGER_TRIALS_ENABLED = 'true';
   f.allowLifecycle();
-  await changeState(state => { state.stopped = false; state.settings.pairs = ['DOGEUSDT']; });
+  await changeState(state => { state.stopped = false; state.settings.pairs = ['DOGEUSDT']; state.settings.riskPerTrade = { mode: 'percent', value: 1.5 }; state.settingsRevision = 'multi-strategy-v4'; });
   const args = { headers: { authorization: 'Bearer fixture-cron-key-long' } };
   const entry = await request(cron, args);
   assert.equal(entry.body.fills, 1);

@@ -1,0 +1,39 @@
+# Reliable 15-minute trigger for the production Demo research cycle.
+# Vercel Hobby cron jobs run once per day and may fire anywhere inside their
+# hour, so the 96 per-slot Vercel crons arrive at irregular times. This
+# workflow adds an independent 15-minute trigger. The server deduplicates by
+# 15-minute bucket and deployment and holds a lease, so Vercel and GitHub
+# triggers together still start at most one cycle per bucket.
+#
+# Setup: add a repository secret named CRON_SECRET with the same value as the
+# Vercel Production CRON_SECRET. Without it the job exits without calling.
+name: Demo cycle trigger
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: demo-cycle
+  cancel-in-progress: false
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Call production cycle
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          TARGET: https://ai-trading-agent-ivory.vercel.app/api/cron
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET repository secret is not set; skipping."
+            exit 0
+          fi
+          status=$(curl -sS -o response.json -w '%{http_code}' --max-time 150 \
+            -H "Authorization: Bearer $CRON_SECRET" "$TARGET" || echo 000)
+          # Print only the cycle status, never the response body or headers.
+          echo "HTTP $status"
+          node -e "try{const r=require('./response.json');console.log('cycle:',r.status??r.error??'unknown')}catch{console.log('cycle: unreadable response')}"
+          case "$status" in 200|409) exit 0;; *) exit 1;; esac

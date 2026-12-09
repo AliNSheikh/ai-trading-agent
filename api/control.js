@@ -9,6 +9,7 @@ import { goldPairs, hourSlot, hourlyAiLimit, pairs, periods } from '../lib/setti
 import { autonomyConfigured, entryRules, orderModel } from '../lib/playbook.js';
 import { getState, readData, scope } from '../lib/store.js';
 import { qaThrough } from '../lib/qa.js';
+import { operatingStatus } from '../lib/operating-status.js';
 
 export default async function handler(req, res) {
   const admin = await protect(req, res, { mutation: req.method === 'POST' });
@@ -54,6 +55,7 @@ export default async function handler(req, res) {
           .map(pair => state.latestQA?.markets?.[pair]?.minimum)
           .filter(value => Number.isFinite(value) && value > 0).concat([5]))
       }),
+      operatingStatus: operatingStatus(state, { protectedDemo: protectedDemoEnabled(), engineExecution: concurrentEnabled(), executionVerified: executionAllowed(state) }),
       connectivityBenchmark: state.connectivityBenchmark ?? null,
       verifiedAt: state.verification?.checkedAt, cronConfigured: (process.env.CRON_SECRET?.length ?? 0) >= 16,
       legacy, environment: scope(), qaThrough, latestQA: state.latestQA ?? null,
